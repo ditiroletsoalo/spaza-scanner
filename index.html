@@ -257,7 +257,12 @@ function productForm(code, photo) {
     saveProduct({ barcode: code, brand: f.get('brand').trim(), name: f.get('name').trim(), size_value: f.get('size_value').trim(),
       size_unit: f.get('size_unit'), pack_count: f.get('pack_count').trim(), category: f.get('category'), source }, f.get('price'), f.get('cost')); };
   $('f').querySelector('[name=brand]').focus();
-  if (photo) fillFromPhoto(photo).then(ok => { if (ok) source = 'ai'; });
+  fillFromDatabases(code).then(found => {
+    if (!$('f')) return;
+    if (found) { source = 'database'; return; }
+    if (photo) fillFromPhoto(photo).then(ok => { if (ok) source = 'ai'; });
+    else $('aiNote').textContent += ' Tap the yellow button to fill it in from a photo.';
+  });
 }
 
 /* ask the AI what is in the photo; fill only what it is sure or unsure about, never what it doesn't know */
@@ -267,27 +272,43 @@ async function photoBase64(file) {
   c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
   return c.toDataURL('image/jpeg', 0.85).split(',')[1];
 }
+function applyFields(fields, intro) {
+  const f = $('f'), note = $('aiNote'); note.hidden = false; note.className = 'mut';
+  const map = { brand: 'brand', name: 'name', size_value: 'size_value', size_unit: 'size_unit', pack_count: 'pack_count', category: 'category', shelf_price: 'price' };
+  const unknown = [], unsure = [];
+  Object.keys(map).forEach(k => {
+    const x = fields[k], el = f.querySelector(`[name=${map[k]}]`);
+    el.classList.remove('ai-sure', 'ai-unsure', 'ai-unknown');
+    if (!x || x.status === 'unknown') { if (k !== 'shelf_price') { el.classList.add('ai-unknown'); unknown.push(k.replace('_', ' ')); } return; }
+    el.value = x.value; el.classList.add(x.status === 'sure' ? 'ai-sure' : 'ai-unsure');
+    if (x.status === 'unsure') unsure.push(k.replace('_', ' '));
+  });
+  const parts = [intro];
+  if (unsure.length) parts.push('Not sure about: ' + unsure.join(', ') + '. Please check those (marked orange).');
+  if (unknown.length) parts.push('Couldn’t tell: ' + unknown.join(', ') + '. Left empty for you.');
+  if (fields.note) parts.push(fields.note);
+  return { unknown, text: parts.filter(Boolean).join(' ') };
+}
 async function fillFromPhoto(file) {
-  const f = $('f'), note = $('aiNote'); note.hidden = false; note.className = 'mut'; note.textContent = 'Reading the pack… (a few seconds)';
+  const note = $('aiNote'); note.hidden = false; note.className = 'mut'; note.textContent = 'Reading the pack… (a few seconds)';
   try {
     const r = await api(null, { action: 'identify', image: await photoBase64(file) });
-    const map = { brand: 'brand', name: 'name', size_value: 'size_value', size_unit: 'size_unit', pack_count: 'pack_count', category: 'category', shelf_price: 'price' };
-    const unknown = [], unsure = [];
-    Object.keys(map).forEach(k => {
-      const x = r.fields[k], el = f.querySelector(`[name=${map[k]}]`);
-      el.classList.remove('ai-sure', 'ai-unsure', 'ai-unknown');
-      if (!x || x.status === 'unknown') { if (k !== 'shelf_price') { el.classList.add('ai-unknown'); unknown.push(k.replace('_', ' ')); } return; }
-      el.value = x.value; el.classList.add(x.status === 'sure' ? 'ai-sure' : 'ai-unsure');
-      if (x.status === 'unsure') unsure.push(k.replace('_', ' '));
-    });
-    const parts = [];
-    if (unsure.length) parts.push('Not sure about: ' + unsure.join(', ') + '. Please check those (marked orange).');
-    if (unknown.length) parts.push('Couldn’t tell: ' + unknown.join(', ') + '. Left empty for you.');
-    if (r.fields.note) parts.push('AI note: ' + r.fields.note);
-    if (unknown.length >= 4) parts.push('Tip: tap the yellow button and photograph the FRONT of the pack, where the name and size are printed.');
-    note.textContent = parts.join(' ') || 'Filled in. Check it before saving.';
+    const out = applyFields(r.fields, 'From the photo:');
+    if (out.unknown.length >= 4) out.text += ' Tip: tap the yellow button and photograph the FRONT of the pack, where the name and size are printed.';
+    note.textContent = out.text;
     return true;
   } catch (e) { note.className = 'state err'; note.textContent = 'AI couldn’t read it: ' + e.message + ' Fill it in by hand.'; return false; }
+}
+/* free product databases first; returns true if the product was found */
+async function fillFromDatabases(code) {
+  if (!/^\d{8,14}$/.test(code)) return false;
+  const note = $('aiNote'); note.hidden = false; note.className = 'mut'; note.textContent = 'Looking the barcode up in free product databases…';
+  try {
+    const r = await api({ action: 'dblookup', barcode: code });
+    if (!r.found) { note.textContent = 'Not in the free product databases.'; return false; }
+    note.textContent = applyFields(r.fields, 'Found in ' + r.source + '.').text + ' Check it before saving.';
+    return true;
+  } catch (e) { note.textContent = ''; return false; }
 }
 
 async function saveProduct(product, priceRaw, costRaw, existing, onSaved) {
