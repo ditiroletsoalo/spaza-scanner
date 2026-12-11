@@ -184,7 +184,7 @@ $('photo').onchange = async e => {
   for (const max of [1600, 1000, 2400]) {
     const k = Math.min(1, max / Math.max(img.width, img.height));
     canvas.width = Math.round(img.width * k); canvas.height = Math.round(img.height * k); ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    const code = await readCanvas(); if (code) return handle(code.trim());
+    const code = await readCanvas(); if (code) return handle(code.trim(), f);
   }
   state('Couldn’t read a barcode in that photo. Try again closer, or type the number.', 'err');
 };
@@ -196,7 +196,7 @@ $('lookupBtn').onclick = () => {
 };
 
 /* ---------- a scanned barcode ---------- */
-async function handle(code) {
+async function handle(code, photo) {
   let p = catalog[code];
   if (!p) {                                   // not on this phone yet: ask the Sheet
     try { const r = await api({ action: 'lookup', barcode: code, shop: shop() }); if (r.found) { p = r.product; catalog[code] = p; store.set('catalog:' + shop(), catalog); } }
@@ -205,7 +205,7 @@ async function handle(code) {
   if (p && p.price != null) { addToBasket(p); return; }
   if (navigator.vibrate) navigator.vibrate([60, 60, 60]);
   paused = true;
-  p ? priceForm(p) : productForm(code);
+  p ? priceForm(p) : productForm(code, photo);
 }
 
 function addToBasket(p) {
@@ -236,10 +236,10 @@ function priceForm(p, onSaved) {
   $('f').querySelector('[name=price]').focus();
 }
 
-function productForm(code) {
+function productForm(code, photo) {
   $('panel').innerHTML = `<form class="card" id="f">
     <div><span class="tag">New product</span> <span class="mut">${esc(code)}</span></div>
-    <button type="button" id="aiBtn">✨ Fill from a photo of the pack</button>
+    <button type="button" id="aiBtn" class="big" style="min-height:52px;font-size:17px">✨ Fill in from a photo of the front</button>
     <input type="file" id="aiPhoto" accept="image/*" capture="environment" hidden>
     <div class="mut" id="aiNote" hidden></div>
     <div class="grid2"><label>Brand<input name="brand" placeholder="e.g. Albany"></label><label>Product name *<input name="name" required placeholder="e.g. Superior White Bread"></label></div>
@@ -257,6 +257,7 @@ function productForm(code) {
     saveProduct({ barcode: code, brand: f.get('brand').trim(), name: f.get('name').trim(), size_value: f.get('size_value').trim(),
       size_unit: f.get('size_unit'), pack_count: f.get('pack_count').trim(), category: f.get('category'), source }, f.get('price'), f.get('cost')); };
   $('f').querySelector('[name=brand]').focus();
+  if (photo) fillFromPhoto(photo).then(ok => { if (ok) source = 'ai'; });
 }
 
 /* ask the AI what is in the photo; fill only what it is sure or unsure about, never what it doesn't know */
@@ -283,6 +284,7 @@ async function fillFromPhoto(file) {
     if (unsure.length) parts.push('Not sure about: ' + unsure.join(', ') + '. Please check those (marked orange).');
     if (unknown.length) parts.push('Couldn’t tell: ' + unknown.join(', ') + '. Left empty for you.');
     if (r.fields.note) parts.push('AI note: ' + r.fields.note);
+    if (unknown.length >= 4) parts.push('Tip: tap the yellow button and photograph the FRONT of the pack, where the name and size are printed.');
     note.textContent = parts.join(' ') || 'Filled in. Check it before saving.';
     return true;
   } catch (e) { note.className = 'state err'; note.textContent = 'AI couldn’t read it: ' + e.message + ' Fill it in by hand.'; return false; }
